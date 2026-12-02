@@ -15,7 +15,10 @@ export async function DELETE() {
   if (rateLimitResponse) return rateLimitResponse;
 
   try {
-    await clearCurrentAvatar(user.netid);
+    const result = await clearCurrentAvatar(user.netid);
+    if (result === "insufficient_designs") {
+      return NextResponse.json({ error: result }, { status: 403 });
+    }
     return new NextResponse(null, { status: 204 });
   } catch (error) {
     console.error("Clearing the current avatar failed", error);

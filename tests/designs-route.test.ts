@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/auth", () => ({ getCurrentUser: vi.fn(async () => ({ netid: "abc123" })) }));
 vi.mock("@/lib/avatar-store", () => ({
   checkDesignEditRateLimit: vi.fn(async () => ({ allowed: true, retryAfterSeconds: 0 })),
-  clearCurrentAvatar: vi.fn(async () => {}),
+  clearCurrentAvatar: vi.fn(async () => "ok"),
   deleteDesign: vi.fn(async () => "ok"),
   makeDesignCurrent: vi.fn(async () => "ok"),
   renameDesign: vi.fn(async () => "ok")
@@ -45,6 +45,15 @@ describe("DELETE /api/designs/current", () => {
     expect(checkDesignEditRateLimit).toHaveBeenCalledWith("abc123");
     expect(clearCurrentAvatar).toHaveBeenCalledWith("abc123");
     expect(deleteDesign).not.toHaveBeenCalled();
+  });
+
+  it("returns 403 when the user has fewer than 10 designs", async () => {
+    vi.mocked(clearCurrentAvatar).mockResolvedValueOnce("insufficient_designs");
+
+    const response = await CLEAR_CURRENT();
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: "insufficient_designs" });
   });
 });
 

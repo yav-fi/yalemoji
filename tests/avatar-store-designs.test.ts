@@ -43,17 +43,19 @@ function fakeFirestore(initial: Record<string, Data> = {}) {
   }
 
   function collection(path: string) {
-    return {
-      doc: (id: string) => doc(`${path}/${id}`),
-      count: () => ({
-        get: async () => ({
-          data: () => ({
-            count: [...docs.keys()].filter(
-              (key) => key.startsWith(`${path}/`) && !key.slice(path.length + 1).includes("/")
-            ).length
-          })
+    const count = (limit = Infinity) => ({
+      get: async () => ({
+        data: () => ({
+          count: Math.min(limit, [...docs.keys()].filter(
+            (key) => key.startsWith(`${path}/`) && !key.slice(path.length + 1).includes("/")
+          ).length)
         })
       })
+    });
+    return {
+      doc: (id: string) => doc(`${path}/${id}`),
+      count,
+      limit: (limit: number) => ({ count: () => count(limit) })
     };
   }
 
@@ -61,14 +63,14 @@ function fakeFirestore(initial: Record<string, Data> = {}) {
     collection,
     runTransaction: async <T,>(
       run: (transaction: {
-        get: (ref: { path: string }) => Promise<ReturnType<typeof snapshot>>;
+        get: (ref: { get: () => Promise<unknown> }) => Promise<unknown>;
         delete: (ref: { path: string }) => void;
         set: (ref: { path: string }, data: Data, options?: { merge?: boolean }) => void;
         update: (ref: { path: string }, patch: Data) => void;
       }) => Promise<T>
     ) =>
       run({
-        get: async (ref) => snapshot(ref.path),
+        get: (ref) => ref.get(),
         delete: (ref) => {
           docs.delete(ref.path);
         },
@@ -94,6 +96,12 @@ const version = {
   svgUrl: "https://example.test/avatar.svg",
   backgroundUrl: "https://example.test/background.svg"
 };
+
+function savedVersions(count: number) {
+  return Object.fromEntries(
+    Array.from({ length: count }, (_, index) => [`users/abc123/avatars/${index + 1}`, version])
+  );
+}
 
 describe("design store functions", () => {
   beforeEach(() => {
@@ -208,20 +216,32 @@ describe("design store functions", () => {
     });
   });
 
-  it("clears the live avatar while preserving saved versions for reactivation", async () => {
+  it("refuses to clear the live avatar when the user has nine saved designs", async () => {
+    const user = { avatarVersion: 5, versionCounter: 20 };
+    const { db, docs } = fakeFirestore({
+      "users/abc123": user,
+      ...savedVersions(9),
+      "users/other/avatars/1": version
+    });
+
+    await expect(clearCurrentAvatar("abc123", db)).resolves.toBe("insufficient_designs");
+    expect(docs.get("users/abc123")).toEqual(user);
+  });
+
+  it("clears the live avatar with ten saved designs and preserves them for reactivation", async () => {
     const { config, ...urls } = version;
     const { db, docs } = fakeFirestore({
-      "users/abc123": { avatarVersion: 5, versionCounter: 5, ...urls },
-      "users/abc123/avatars/5": version,
+      "users/abc123": { avatarVersion: 5, versionCounter: 10, ...urls },
+      ...savedVersions(10),
       "users/abc123/avatars/2": { ...version, name: "Older design" }
     });
 
-    await clearCurrentAvatar("abc123", db);
-    await clearCurrentAvatar("abc123", db);
+    await expect(clearCurrentAvatar("abc123", db)).resolves.toBe("ok");
+    await expect(clearCurrentAvatar("abc123", db)).resolves.toBe("ok");
 
     await expect(getCurrentAvatar("abc123", db)).resolves.toBeNull();
     const user = docs.get("users/abc123");
-    expect(user).toMatchObject({ versionCounter: 5 });
+    expect(user).toMatchObject({ versionCounter: 10 });
     for (const field of ["avatarVersion", ...Object.keys(urls)]) {
       expect(user).not.toHaveProperty(field);
     }

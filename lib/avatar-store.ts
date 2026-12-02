@@ -7,6 +7,7 @@ import { markAvatarAssetsForDeletion } from "./avatar-storage";
 import {
   displayDesigns,
   MAX_LISTED_DESIGNS,
+  MIN_DESIGNS_TO_CLEAR,
   validateDesignName,
   type Design,
   type RawDesign
@@ -376,12 +377,16 @@ export async function makeDesignCurrent(
 export async function clearCurrentAvatar(
   netid: string,
   db: Firestore = getFirestore()
-): Promise<void> {
+): Promise<"ok" | "insufficient_designs"> {
   const userRef = db.collection("users").doc(netid);
+  const designCount = avatarsCollection(netid, db).limit(MIN_DESIGNS_TO_CLEAR).count();
 
-  await db.runTransaction(async (transaction) => {
+  return db.runTransaction(async (transaction) => {
+    const countSnapshot = await transaction.get(designCount);
+    if (countSnapshot.data().count < MIN_DESIGNS_TO_CLEAR) return "insufficient_designs";
+
     const snapshot = await transaction.get(userRef);
-    if (!snapshot.exists || !snapshot.get("avatarVersion")) return;
+    if (!snapshot.exists || !snapshot.get("avatarVersion")) return "ok";
 
     transaction.update(userRef, {
       avatarVersion: FieldValue.delete(),
@@ -390,6 +395,7 @@ export async function clearCurrentAvatar(
       backgroundUrl: FieldValue.delete(),
       updatedAt: FieldValue.serverTimestamp()
     });
+    return "ok";
   });
 }
 

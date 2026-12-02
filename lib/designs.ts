@@ -2,6 +2,7 @@ import type { AvatarConfig } from "@/lib/avatar-config";
 
 export const MAX_DESIGN_NAME = 60;
 export const MAX_LISTED_DESIGNS = 100;
+export const MIN_DESIGNS_TO_CLEAR = 10;
 // Documentation and tests only: the bucket lifecycle rule enforces this, and
 // the two must match.
 export const DESIGN_ASSET_GRACE_DAYS = 14;

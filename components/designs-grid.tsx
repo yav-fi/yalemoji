@@ -4,7 +4,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { formatShortAge, MAX_DESIGN_NAME, type Design } from "@/lib/designs";
+import { formatShortAge, MAX_DESIGN_NAME, MIN_DESIGNS_TO_CLEAR, type Design } from "@/lib/designs";
 import styles from "./designs-grid.module.css";
 
 type GridDesign = Design & { savedLabel: string };
@@ -335,6 +335,7 @@ export function DesignsGrid({
   const now = useNow();
   const [localDesigns, setDesigns] = useState(initialDesigns);
   const designs = localDesigns ?? initialDesigns;
+  const canClear = (designs?.length ?? 0) >= MIN_DESIGNS_TO_CLEAR;
   const [currentVersion, setCurrentVersion] = useState(initialCurrentVersion);
   const [currentChangePending, setCurrentChangePending] = useState(false);
   const currentChangeInFlight = useRef(false);
@@ -399,7 +400,7 @@ export function DesignsGrid({
   }
 
   async function clearCurrent() {
-    if (currentVersion === null || currentChangePending) return;
+    if (!canClear || currentVersion === null || currentChangePending) return;
     try {
       await changeCurrent(null);
     } catch {
@@ -411,14 +412,16 @@ export function DesignsGrid({
     <>
       <div className={styles.headingRow}>
         <h1 className={styles.title} ref={heading} tabIndex={-1}>Designs</h1>
-        <button
-          aria-disabled={currentVersion === null || currentChangePending}
-          className={styles.clearButton}
-          onClick={() => void clearCurrent()}
-          type="button"
-        >
-          Clear Yalemoji
-        </button>
+        {canClear ? (
+          <button
+            aria-disabled={currentVersion === null || currentChangePending}
+            className={styles.clearButton}
+            onClick={() => void clearCurrent()}
+            type="button"
+          >
+            Clear Yalemoji
+          </button>
+        ) : null}
       </div>
       <p className={styles.announcement} role="status">
         {announcement || (currentVersion === null ? "No current Yalemoji." : "")}

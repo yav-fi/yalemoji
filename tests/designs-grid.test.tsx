@@ -25,7 +25,7 @@ function design(version: number, name: string, isCurrent = false): GridDesign {
     config: defaultConfig,
     pngUrl: `https://example.test/${version}/avatar.png`,
     backgroundUrl: `https://example.test/${version}/background.svg`,
-    createdAt: `2026-11-0${version}T17:00:00.000Z`,
+    createdAt: `2026-11-${String(version).padStart(2, "0")}T17:00:00.000Z`,
     isCurrent,
     savedLabel: `Nov ${version}, 2026, 12:00 PM`
   };
@@ -384,11 +384,29 @@ describe("DesignsGrid", () => {
   });
 
   describe("clearing the current Yalemoji", () => {
-    it("waits for the clear, keeps both designs, and refreshes the profile avatar", async () => {
+    const tenDesigns = () => [
+      ...fixtures(),
+      ...Array.from({ length: 8 }, (_, index) => design(index + 4, `Design ${index + 4}`))
+    ];
+
+    it("hides the clear button when removing a design leaves nine", async () => {
+      stubFetch(() => new Response(null, { status: 204 }));
+      render(<DesignsGrid designs={tenDesigns()} />);
+
+      expect(screen.getByRole("button", { name: "Clear Yalemoji" })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Remove Untitled 1" }));
+      fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "Clear Yalemoji" })).not.toBeInTheDocument()
+      );
+    });
+
+    it("waits for the clear, keeps all designs, and refreshes the profile avatar", async () => {
       refresh.mockClear();
       const response = deferred<Response>();
       const fetchMock = stubFetch(() => response.promise);
-      render(<DesignsGrid designs={fixtures()} />);
+      render(<DesignsGrid designs={tenDesigns()} />);
 
       const clear = screen.getByRole("button", { name: "Clear Yalemoji" });
       const current = screen.getByRole("button", { name: "Make Beach day current" });
@@ -402,7 +420,7 @@ describe("DesignsGrid", () => {
       expect(current).toHaveAttribute("aria-pressed", "false");
       expect(clear).toHaveAttribute("aria-disabled", "true");
       expect(screen.getByRole("status")).toHaveTextContent("No current Yalemoji.");
-      expect(screen.getAllByRole("listitem")).toHaveLength(2);
+      expect(screen.getAllByRole("listitem")).toHaveLength(10);
       expect(screen.getByRole("link", { name: "Open Beach day" })).toHaveAttribute(
         "href",
         "/editor?design=3"
@@ -412,7 +430,7 @@ describe("DesignsGrid", () => {
 
     it("shows a retryable error if the clear fails", async () => {
       stubFetch(() => json(500, { error: "server_error" }));
-      render(<DesignsGrid designs={fixtures()} />);
+      render(<DesignsGrid designs={tenDesigns()} />);
 
       const clear = screen.getByRole("button", { name: "Clear Yalemoji" });
       fireEvent.click(clear);
