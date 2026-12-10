@@ -64,7 +64,7 @@ const numberedOptions = (
 
 const hairOptions: readonly AvatarOption[] = (() => {
   const missingBack = new Set([5, 6, 7, 24]);
-  const options: AvatarOption[] = Array.from({ length: 31 }, (_, index) => {
+  const options: AvatarOption[] = Array.from({ length: 32 }, (_, index) => {
     const number = index + 1;
     const frontSrc = `/yalemoji/Hairs/${number}-front.svg` as const;
     return {
