@@ -169,7 +169,7 @@ export function LandingHero() {
       <div className={`${styles.core} ${styles.ctaSlot}`} style={coreStyle(PLACEMENT.cta)}>
         <div className={styles.physicsCore} data-physics-body="" data-mass-grams={1000000}>
           <Link className={styles.cta} draggable={false} href="/editor">
-            CREATE NOW
+            CREATE NOW!
           </Link>
         </div>
       </div>

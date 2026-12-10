@@ -41,8 +41,7 @@ export async function GET(
   let avatar;
   try {
     avatar = await getCurrentAvatar(parsed.netid);
-  } catch (error) {
-    console.error("Avatar lookup failed", error);
+  } catch {
     return NextResponse.json({ error: "server_error" }, { status: 503, headers: ERROR_HEADERS });
   }
 

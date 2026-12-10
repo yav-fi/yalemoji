@@ -2,6 +2,8 @@ import { FieldValue, Firestore } from "@google-cloud/firestore";
 import { getFirestore } from "./firestore-store";
 import { hashValue } from "./hash";
 import { decideRateLimit } from "./rate-limit";
+import { checkApiKeyRateLimit } from "./api-key-rate-limit";
+import { logLookupFailure } from "./lookup-logging";
 import type { AvatarConfig } from "./avatar-config";
 import { markAvatarAssetsForDeletion } from "./avatar-storage";
 import {
@@ -17,12 +19,11 @@ const AVATAR_SAVE_LIMIT = 20;
 const AVATAR_SAVE_WINDOW_MS = 60 * 60 * 1000;
 const AVATAR_READ_LIMIT = 300;
 const AVATAR_READ_WINDOW_MS = 60 * 1000;
-// Per API key: a consuming app's server may proxy many users' page loads.
-const API_KEY_READ_LIMIT = 1200;
-const API_KEY_READ_WINDOW_MS = 60 * 1000;
 export const MAX_BATCH_LOOKUP = 100;
 const DESIGN_EDIT_LIMIT = 60;
 const DESIGN_EDIT_WINDOW_MS = 60 * 60 * 1000;
+const AVATAR_CACHE_TTL_MS = 5 * 60 * 1000;
+const AVATAR_CACHE_MAX_ENTRIES = 5000;
 
 export type CurrentAvatar = {
   version: number;
@@ -30,6 +31,19 @@ export type CurrentAvatar = {
   svgUrl: string;
   backgroundUrl: string;
 };
+
+type AvatarCache = {
+  entries: Map<string, { avatar: CurrentAvatar; expiresAt: number }>;
+  pending: Map<string, Promise<CurrentAvatar | null>>;
+};
+
+const avatarCaches = new WeakMap<Firestore, AvatarCache>();
+
+function invalidateAvatar(db: Firestore, netid: string) {
+  const cache = avatarCaches.get(db);
+  cache?.entries.delete(netid);
+  cache?.pending.delete(netid);
+}
 
 export function getAvatarId(netid: string): string {
   const secret = process.env.YALEMOJI_ASSET_ID_SECRET;
@@ -107,14 +121,7 @@ export function checkApiKeyReadRateLimit(
   nowMs = Date.now(),
   db: Firestore = getFirestore()
 ) {
-  return checkFirestoreRateLimit(
-    db,
-    `avatar-read-key:${keyId}`,
-    API_KEY_READ_LIMIT,
-    API_KEY_READ_WINDOW_MS,
-    nowMs,
-    { keyId }
-  );
+  return checkApiKeyRateLimit(db, keyId, nowMs);
 }
 
 export function checkDesignEditRateLimit(
@@ -216,6 +223,7 @@ export async function commitAvatarVersion(
       );
     }
   });
+  if (data.setAsCurrent !== false) invalidateAvatar(db, netid);
 }
 
 function avatarsCollection(netid: string, db: Firestore) {
@@ -315,6 +323,7 @@ export async function deleteDesign(
   });
 
   if (result === "ok") {
+    invalidateAvatar(db, netid);
     let avatarId: string | undefined;
     try {
       avatarId = getAvatarId(netid);
@@ -339,7 +348,7 @@ export async function makeDesignCurrent(
   const userRef = db.collection("users").doc(netid);
   const versionRef = userRef.collection("avatars").doc(String(version));
 
-  return db.runTransaction(async (transaction) => {
+  const result = await db.runTransaction(async (transaction) => {
     const versionSnapshot = await transaction.get(versionRef);
     if (!versionSnapshot.exists) return "not_found" as const;
     const pngUrl = versionSnapshot.get("pngUrl");
@@ -372,6 +381,8 @@ export async function makeDesignCurrent(
     );
     return "ok" as const;
   });
+  if (result === "ok") invalidateAvatar(db, netid);
+  return result;
 }
 
 export async function clearCurrentAvatar(
@@ -381,7 +392,7 @@ export async function clearCurrentAvatar(
   const userRef = db.collection("users").doc(netid);
   const designCount = avatarsCollection(netid, db).limit(MIN_DESIGNS_TO_CLEAR).count();
 
-  return db.runTransaction(async (transaction) => {
+  const result = await db.runTransaction(async (transaction) => {
     const countSnapshot = await transaction.get(designCount);
     if (countSnapshot.data().count < MIN_DESIGNS_TO_CLEAR) return "insufficient_designs";
 
@@ -397,29 +408,82 @@ export async function clearCurrentAvatar(
     });
     return "ok";
   });
+  if (result === "ok") invalidateAvatar(db, netid);
+  return result;
 }
 
 export async function getCurrentAvatar(
   netid: string,
   db: Firestore = getFirestore()
 ): Promise<CurrentAvatar | null> {
-  return avatarFromSnapshot(await db.collection("users").doc(netid).get());
+  return (await getCurrentAvatars([netid], db)).get(netid) ?? null;
 }
 
-/** Reads many users' current avatars in one Firestore round trip. */
+/** Shares cached and in-flight reads across single and batch requests. */
 export async function getCurrentAvatars(
   netids: string[],
   db: Firestore = getFirestore()
 ): Promise<Map<string, CurrentAvatar | null>> {
-  const result = new Map<string, CurrentAvatar | null>();
-  if (netids.length === 0) return result;
+  if (netids.length === 0) return new Map();
+  let cache = avatarCaches.get(db);
+  if (!cache) {
+    cache = { entries: new Map(), pending: new Map() };
+    avatarCaches.set(db, cache);
+  }
+  const { entries, pending } = cache;
+  const now = Date.now();
+  const uniqueNetids = [...new Set(netids)];
+  const lookups = new Map<string, CurrentAvatar | Promise<CurrentAvatar | null>>();
+  const missing: string[] = [];
 
-  const refs = netids.map((netid) => db.collection("users").doc(netid));
-  const snapshots = await db.getAll(...refs);
-  snapshots.forEach((snapshot, index) => {
-    result.set(netids[index], avatarFromSnapshot(snapshot));
-  });
-  return result;
+  for (const netid of uniqueNetids) {
+    const cached = entries.get(netid);
+    if (cached && cached.expiresAt > now) {
+      lookups.set(netid, cached.avatar);
+      continue;
+    }
+    entries.delete(netid);
+    const existing = pending.get(netid);
+    if (existing) lookups.set(netid, existing);
+    else missing.push(netid);
+  }
+
+  if (missing.length) {
+    const read = readAvatars(db, missing);
+    missing.forEach((netid, index) => {
+      const lookup = read.then((avatars) => {
+        const avatar = avatars[index];
+        // A write may have detached this read while it was in flight.
+        if (avatar && pending.get(netid) === lookup) {
+          if (entries.size === AVATAR_CACHE_MAX_ENTRIES) {
+            entries.delete(entries.keys().next().value!);
+          }
+          entries.set(netid, { avatar, expiresAt: Date.now() + AVATAR_CACHE_TTL_MS });
+        }
+        return avatar;
+      }).finally(() => {
+        if (pending.get(netid) === lookup) pending.delete(netid);
+      });
+      pending.set(netid, lookup);
+      lookups.set(netid, lookup);
+    });
+  }
+
+  return new Map(await Promise.all(
+    uniqueNetids.map(async (netid) => [netid, (await lookups.get(netid)) ?? null] as const)
+  ));
+}
+
+async function readAvatars(db: Firestore, netids: string[]) {
+  try {
+    const users = db.collection("users");
+    const refs = netids.map((netid) => users.doc(netid));
+    const snapshots = refs.length === 1 ? [await refs[0].get()] : await db.getAll(...refs);
+    return snapshots.map(avatarFromSnapshot);
+  } catch (error) {
+    logLookupFailure("Avatar lookup", error);
+    throw new Error("Avatar lookup failed");
+  }
 }
 
 function avatarFromSnapshot(snapshot: {

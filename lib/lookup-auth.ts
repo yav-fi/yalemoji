@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { readBearerApiKey, verifyApiKey, type ApiKeyClient } from "./api-keys";
 import { checkApiKeyReadRateLimit, type CurrentAvatar } from "./avatar-store";
+import { logLookupFailure } from "./lookup-logging";
 
 export type LookupAuthResult =
   | { ok: true; client: ApiKeyClient }
@@ -25,13 +26,13 @@ export async function authorizeLookup(request: NextRequest): Promise<LookupAuthR
     };
   }
 
-  let client: ApiKeyClient | null;
+  let client: ApiKeyClient | null = null;
   let rateLimit;
   try {
     client = await verifyApiKey(key);
     if (client) rateLimit = await checkApiKeyReadRateLimit(client.keyId);
   } catch (error) {
-    console.error("Lookup authorization failed", error);
+    logLookupFailure(client ? "Avatar lookup rate limit" : "API key verification", error);
     return {
       ok: false,
       response: NextResponse.json({ error: "server_error" }, { status: 503, headers: ERROR_HEADERS })

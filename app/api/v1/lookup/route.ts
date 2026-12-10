@@ -43,8 +43,7 @@ export async function POST(request: NextRequest) {
   let avatars;
   try {
     avatars = await getCurrentAvatars(valid);
-  } catch (error) {
-    console.error("Batch avatar lookup failed", error);
+  } catch {
     return NextResponse.json({ error: "server_error" }, { status: 500 });
   }
 

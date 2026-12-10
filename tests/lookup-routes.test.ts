@@ -181,7 +181,6 @@ describe("GET /avatar/{netid}.{png,svg}", () => {
 
   it("does not cache a fallback during an outage and recovers on the next request", async () => {
     vi.mocked(store.getCurrentAvatar).mockRejectedValueOnce(new Error("firestore down"));
-    vi.spyOn(console, "error").mockImplementationOnce(() => {});
     const res = await get("abc123.png");
     expect(res.status).toBe(503);
     expect(res.headers.get("cache-control")).toBe("no-store");
@@ -200,10 +199,15 @@ describe("GET /avatar/{netid}.{png,svg}", () => {
   });
 
   it.each(["key verification", "rate limiting"])("returns an uncached error if %s is unavailable", async (failure) => {
-    const operation = failure === "key verification" ? apiKeys.verifyApiKey : store.checkApiKeyReadRateLimit;
-    vi.mocked(operation).mockRejectedValueOnce(new Error("firestore down"));
-    vi.spyOn(console, "error").mockImplementationOnce(() => {});
+    const verifying = failure === "key verification";
+    const operation = verifying ? apiKeys.verifyApiKey : store.checkApiKeyReadRateLimit;
+    vi.mocked(operation).mockRejectedValueOnce(Object.assign(new Error("sensitive metadata"), { code: verifying ? 4 : 10 }));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const res = await get("abc123.png");
+    expect(log.mock.calls).toEqual([[verifying
+      ? "API key verification: Firestore timeout"
+      : "Avatar lookup rate limit: Firestore contention"]]);
+    log.mockRestore();
     expect(res.status).toBe(503);
     expect(res.headers.get("cache-control")).toBe("no-store");
     expect(res.headers.get("location")).toBeNull();

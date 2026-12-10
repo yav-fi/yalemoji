@@ -1,7 +1,41 @@
 import { expect, it, vi } from "vitest";
 import type { Firestore } from "@google-cloud/firestore";
-import { commitAvatarVersion } from "@/lib/avatar-store";
+import { checkApiKeyReadRateLimit, commitAvatarVersion } from "@/lib/avatar-store";
 import { createInitialSelections } from "@/config/avatar-options";
+
+it("enforces one distributed API-key quota across shards and resets each minute", async () => {
+  const counts = new Map<string, number>();
+  const store = {
+    collection: () => ({ doc: (id: string) => id }),
+    runTransaction: async (run: (transaction: {
+      get: (id: string) => { get: () => number | undefined };
+      set: (id: string, data: { count: number }) => void;
+    }) => Promise<number>) => run({
+      get: (id) => ({ get: () => counts.get(id) }),
+      set: (id, { count }) => counts.set(id, count)
+    })
+  };
+  const instances = [store, { ...store }] as unknown as Firestore[];
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    for (let i = 0; i < 1200; i++) {
+      const decision = await checkApiKeyReadRateLimit("key", 1_000, instances[i % 2]);
+      expect(decision.allowed).toBe(true);
+    }
+    expect(counts.size).toBe(60);
+    for (const db of instances) {
+      await expect(checkApiKeyReadRateLimit("key", 1_000, db))
+        .resolves.toEqual({ allowed: false, retryAfterSeconds: 59 });
+    }
+    expect(warn).toHaveBeenCalledWith("Avatar lookup rate limit exhausted");
+    await expect(checkApiKeyReadRateLimit("other", 1_000, instances[0]))
+      .resolves.toMatchObject({ allowed: true });
+    await expect(checkApiKeyReadRateLimit("key", 60_000, instances[0]))
+      .resolves.toMatchObject({ allowed: true });
+  } finally {
+    warn.mockRestore();
+  }
+});
 
 it.each([false, true])("saves the version and only promotes it when requested (%s)", async (setAsCurrent) => {
   const versionRef = { path: "users/abc123/avatars/2" };

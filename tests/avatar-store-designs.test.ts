@@ -6,6 +6,7 @@ import {
   deleteDesign,
   getAvatarId,
   getCurrentAvatar,
+  getCurrentAvatars,
   getDesign,
   makeDesignCurrent,
   renameDesign
@@ -61,6 +62,7 @@ function fakeFirestore(initial: Record<string, Data> = {}) {
 
   const db = {
     collection,
+    getAll: vi.fn(async (...refs: ReturnType<typeof doc>[]) => Promise.all(refs.map((ref) => ref.get()))),
     runTransaction: async <T,>(
       run: (transaction: {
         get: (ref: { get: () => Promise<unknown> }) => Promise<unknown>;
@@ -87,7 +89,7 @@ function fakeFirestore(initial: Record<string, Data> = {}) {
       })
   };
 
-  return { db: db as unknown as Firestore, docs };
+  return { db: db as unknown as Firestore, docs, getAll: db.getAll };
 }
 
 const version = {
@@ -102,6 +104,62 @@ function savedVersions(count: number) {
     Array.from({ length: count }, (_, index) => [`users/abc123/avatars/${index + 1}`, version])
   );
 }
+
+describe("current avatar cache", () => {
+  const current = { avatarVersion: 1, ...version };
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it("coalesces overlapping batches and single lookups, caching only existing avatars for five minutes", async () => {
+    const { db, docs, getAll } = fakeFirestore({ "users/abc123": current });
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    const first = getCurrentAvatars(["abc123", "xyz9"], db);
+    const overlap = getCurrentAvatars(["xyz9", "abc123"], db);
+    const single = getCurrentAvatar("abc123", db);
+    expect(getAll).toHaveBeenCalledTimes(1);
+    const [batch, reversed, avatar] = await Promise.all([first, overlap, single]);
+    expect(avatar?.version).toBe(1);
+    expect([...batch]).toEqual([["abc123", avatar], ["xyz9", null]]);
+    expect([...reversed]).toEqual([["xyz9", null], ["abc123", avatar]]);
+
+    docs.set("users/abc123", { ...current, avatarVersion: 2 });
+    docs.set("users/xyz9", current);
+    now.mockReturnValue(300_999);
+    await expect(getCurrentAvatar("abc123", db)).resolves.toBe(avatar);
+    await expect(getCurrentAvatar("xyz9", db)).resolves.toMatchObject({ version: 1 });
+    now.mockReturnValue(301_000);
+    await expect(getCurrentAvatar("abc123", db)).resolves.toMatchObject({ version: 2 });
+  });
+
+  it("retries failed reads and never logs the underlying error", async () => {
+    const { db, getAll } = fakeFirestore({ "users/abc123": current });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    getAll.mockRejectedValueOnce(Object.assign(new Error("sensitive metadata"), { code: 4 }));
+    const batch = getCurrentAvatars(["abc123", "xyz9"], db);
+    const single = getCurrentAvatar("abc123", db);
+    const results = await Promise.allSettled([batch, single]);
+    expect(results.map(({ status }) => status)).toEqual(["rejected", "rejected"]);
+    expect(log.mock.calls).toEqual([["Avatar lookup: Firestore timeout"]]);
+    await expect(getCurrentAvatar("abc123", db)).resolves.toMatchObject({ version: 1 });
+  });
+
+  it("does not let an in-flight read repopulate the cache after a write", async () => {
+    const { db, getAll } = fakeFirestore({ "users/abc123": current, ...savedVersions(2) });
+    const read = getAll.getMockImplementation()!;
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    getAll.mockImplementationOnce(async (...refs) => {
+      const snapshots = await read(...refs);
+      await blocked;
+      return snapshots;
+    });
+    const stale = getCurrentAvatars(["abc123", "xyz9"], db);
+    await expect(makeDesignCurrent("abc123", 2, db)).resolves.toBe("ok");
+    release();
+    expect((await stale).get("abc123")?.version).toBe(1);
+    await expect(getCurrentAvatar("abc123", db)).resolves.toMatchObject({ version: 2 });
+  });
+});
 
 describe("design store functions", () => {
   beforeEach(() => {
@@ -236,6 +294,7 @@ describe("design store functions", () => {
       "users/abc123/avatars/2": { ...version, name: "Older design" }
     });
 
+    await expect(getCurrentAvatar("abc123", db)).resolves.toEqual({ version: 5, ...urls });
     await expect(clearCurrentAvatar("abc123", db)).resolves.toBe("ok");
     await expect(clearCurrentAvatar("abc123", db)).resolves.toBe("ok");
 
