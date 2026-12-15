@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isValidNetid } from "@/lib/auth";
-import { getCurrentAvatars, MAX_BATCH_LOOKUP } from "@/lib/avatar-store";
+import { getCurrentAvatars, getHairSelections, MAX_BATCH_LOOKUP } from "@/lib/avatar-store";
 import { authorizeLookup, LOOKUP_CACHE_HEADERS, serializeAvatar } from "@/lib/lookup-auth";
 
 export const runtime = "nodejs";
@@ -40,9 +40,14 @@ export async function POST(request: NextRequest) {
   }
 
   const valid = requested.filter((netid) => isValidNetid(netid));
+  // Yalies may request a sparse NetID -> boolean map. Omitted means unknown.
+  const includeHair = auth.client.app === "yalies" &&
+    (body as { include_hair?: unknown }).include_hair === true;
+  let hasHair;
   let avatars;
   try {
     avatars = await getCurrentAvatars(valid);
+    if (includeHair) hasHair = await getHairSelections(avatars);
   } catch {
     return NextResponse.json({ error: "server_error" }, { status: 500 });
   }
@@ -53,5 +58,5 @@ export async function POST(request: NextRequest) {
     users[netid] = avatar ? serializeAvatar(avatar) : null;
   }
 
-  return NextResponse.json({ users }, { status: 200, headers: LOOKUP_CACHE_HEADERS });
+  return NextResponse.json({ users, has_hair: hasHair }, { status: 200, headers: LOOKUP_CACHE_HEADERS });
 }

@@ -412,6 +412,27 @@ export async function clearCurrentAvatar(
   return result;
 }
 
+// Read only the selected hair field for the exact versions returned by lookup.
+export async function getHairSelections(
+  avatars: Map<string, CurrentAvatar | null>,
+  db: Firestore = getFirestore()
+): Promise<Record<string, boolean>> {
+  const entries = [...avatars].flatMap(([netid, avatar]) =>
+    avatar ? [{ netid, ref: avatarsCollection(netid, db).doc(String(avatar.version)) }] : []
+  );
+  if (!entries.length) return {};
+  const field = "config.selections.hair";
+  const docs = await db.getAll(...entries.map(({ ref }) => ref), { fieldMask: [field] });
+  const result: Record<string, boolean> = {};
+  docs.forEach((doc, index) => {
+    const hair = doc.get(field);
+    if (hair === null || (typeof hair === "string" && hair.length > 0)) {
+      result[entries[index].netid] = hair !== null;
+    }
+  });
+  return result;
+}
+
 export async function getCurrentAvatar(
   netid: string,
   db: Firestore = getFirestore()

@@ -7,6 +7,7 @@ import {
   getAvatarId,
   getCurrentAvatar,
   getCurrentAvatars,
+  getHairSelections,
   getDesign,
   makeDesignCurrent,
   renameDesign
@@ -62,7 +63,7 @@ function fakeFirestore(initial: Record<string, Data> = {}) {
 
   const db = {
     collection,
-    getAll: vi.fn(async (...refs: ReturnType<typeof doc>[]) => Promise.all(refs.map((ref) => ref.get()))),
+    getAll: vi.fn(async (...refs: ReturnType<typeof doc>[]) => Promise.all(refs.filter((ref) => "get" in ref).map((ref) => ref.get()))),
     runTransaction: async <T,>(
       run: (transaction: {
         get: (ref: { get: () => Promise<unknown> }) => Promise<unknown>;
@@ -104,6 +105,20 @@ function savedVersions(count: number) {
     Array.from({ length: count }, (_, index) => [`users/abc123/avatars/${index + 1}`, version])
   );
 }
+
+it("reads only current hair selections and omits missing data", async () => {
+  const field = "config.selections.hair";
+  const { db, getAll } = fakeFirestore({
+    "users/abc123/avatars/1": { [field]: "hair1" },
+    "users/abc123/avatars/2": { [field]: null },
+    "users/xyz9/avatars/2": { [field]: "hair2" }
+  });
+  const avatar = { ...version, version: 2 };
+  const avatars = new Map([["abc123", avatar], ["xyz9", avatar], ["missing", avatar], ["none", null]]);
+  expect(await getHairSelections(avatars, db)).toEqual({ abc123: false, xyz9: true });
+  expect(getAll).toHaveBeenCalledTimes(1);
+  expect(getAll.mock.calls[0].at(-1)).toEqual({ fieldMask: [field] });
+});
 
 describe("current avatar cache", () => {
   const current = { avatarVersion: 1, ...version };

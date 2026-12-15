@@ -17,6 +17,7 @@ vi.mock("@/lib/api-keys", async (importOriginal) => ({
 }));
 vi.mock("@/lib/avatar-store", () => ({
   MAX_BATCH_LOOKUP: 100,
+  getHairSelections: vi.fn(async () => ({ abc123: false })),
   checkApiKeyReadRateLimit: vi.fn(async () => ({ allowed: true, retryAfterSeconds: 0 })),
   checkAvatarReadRateLimit: vi.fn(async () => ({ allowed: true, retryAfterSeconds: 0 })),
   getCurrentAvatar: vi.fn(async (netid: string) => (netid === "abc123" ? avatarFor(netid) : null)),
@@ -118,6 +119,18 @@ describe("POST /api/v1/lookup", () => {
     expect(users["not a netid!"]).toBeNull();
     // Deduped, and invalid NetIDs never reach Firestore.
     expect(store.getCurrentAvatars).toHaveBeenCalledWith(["abc123", "zz99"]);
+  });
+
+  it("only includes hair status for Yalies when requested", async () => {
+    const body = { netids: ["abc123"], include_hair: true };
+    expect(await (await lookupRoute.POST(lookupRequest(body))).json()).not.toHaveProperty("has_hair");
+    const client = { keyId: "key-id", app: "yalies" };
+    vi.mocked(apiKeys.verifyApiKey).mockResolvedValueOnce(client).mockResolvedValueOnce(client);
+    const plain = await lookupRoute.POST(lookupRequest({ netids: body.netids }));
+    expect(await plain.json()).not.toHaveProperty("has_hair");
+    const response = await lookupRoute.POST(lookupRequest(body));
+    expect((await response.json()).has_hair).toEqual({ abc123: false });
+    expect(store.getHairSelections).toHaveBeenCalledTimes(1);
   });
 
   it("rejects a malformed body", async () => {
